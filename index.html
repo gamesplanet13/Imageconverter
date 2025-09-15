@@ -1,0 +1,139 @@
+import React, { useState, useRef } from "react";
+
+// Single-file React component (default export) // Features: // - Multiple image upload // - Thumbnail preview // - Rename each image // - Per-image "remove background" toggle (simple color-key algorithm) // - Generate button that processes images and downloads a ZIP of converted PNGs // Notes: // - This uses JSZip and FileSaver. Install: npm i jszip file-saver // - Tailwind classes used for styling (no imports needed if your project already has Tailwind)
+
+import JSZip from "jszip"; import { saveAs } from "file-saver";
+
+export default function ImageConverter() { const [items, setItems] = useState([]); const inputRef = useRef(null); const [processing, setProcessing] = useState(false);
+
+function handleFiles(files) { const arr = Array.from(files).map((file, idx) => ({ id: Date.now() + Math.random() + idx, file, url: URL.createObjectURL(file), name: file.name.replace(/.[^/.]+$/, ""), ext: "png", removeBg: false, })); setItems((s) => [...s, ...arr]); }
+
+function onFileChange(e) { handleFiles(e.target.files); e.target.value = null; }
+
+function removeItem(id) { setItems((s) => s.filter((x) => x.id !== id)); }
+
+function updateItem(id, patch) { setItems((s) => s.map((x) => (x.id === id ? { ...x, ...patch } : x))); }
+
+// Simple background removal: sample corners, pick most common color, and alpha-out pixels within threshold async function processImage(item) { return new Promise((resolve) => { const img = new Image(); img.crossOrigin = "anonymous"; img.onload = () => { const w = img.naturalWidth; const h = img.naturalHeight; const canvas = document.createElement("canvas"); canvas.width = w; canvas.height = h; const ctx = canvas.getContext("2d"); ctx.drawImage(img, 0, 0); if (!item.removeBg) { // just export as PNG canvas.toBlob((b) => resolve({ name: item.name + ".png", blob: b })); return; }
+
+try {
+      const data = ctx.getImageData(0, 0, w, h);
+      // sample small boxes in corners to determine background color
+      function sampleRegion(sx, sy, sw, sh) {
+        const px = ctx.getImageData(sx, sy, sw, sh).data;
+        let r = 0, g = 0, bcol = 0, count = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          r += px[i];
+          g += px[i+1];
+          bcol += px[i+2];
+          count++;
+        }
+        return [Math.round(r/count), Math.round(g/count), Math.round(bcol/count)];
+      }
+
+      const box = Math.max(4, Math.floor(Math.min(w, h) * 0.03));
+      const s1 = sampleRegion(0, 0, box, box);
+      const s2 = sampleRegion(w - box, 0, box, box);
+      const s3 = sampleRegion(0, h - box, box, box);
+      const s4 = sampleRegion(w - box, h - box, box, box);
+
+      // average of corner samples
+      const bg = [
+        Math.round((s1[0] + s2[0] + s3[0] + s4[0]) / 4),
+        Math.round((s1[1] + s2[1] + s3[1] + s4[1]) / 4),
+        Math.round((s1[2] + s2[2] + s3[2] + s4[2]) / 4),
+      ];
+
+      // threshold based on image size
+      const threshold = 60; // tweakable
+      for (let i = 0; i < data.data.length; i += 4) {
+        const dr = data.data[i] - bg[0];
+        const dg = data.data[i+1] - bg[1];
+        const db = data.data[i+2] - bg[2];
+        const dist = Math.sqrt(dr*dr + dg*dg + db*db);
+        if (dist < threshold) {
+          // set alpha to 0 -> transparent
+          data.data[i+3] = 0;
+        }
+      }
+      ctx.putImageData(data, 0, 0);
+      canvas.toBlob((b) => resolve({ name: item.name + ".png", blob: b }));
+    } catch (err) {
+      // fallback if CORS or other issues
+      console.error("bg removal failed", err);
+      canvas.toBlob((b) => resolve({ name: item.name + ".png", blob: b }));
+    }
+  };
+  img.onerror = () => {
+    resolve(null);
+  };
+  img.src = item.url;
+});
+
+}
+
+async function generateAll() { if (items.length === 0) return; setProcessing(true); const zip = new JSZip(); for (let i = 0; i < items.length; i++) { const it = items[i]; const out = await processImage(it); if (out && out.blob) { zip.file(out.name, out.blob); } } const content = await zip.generateAsync({ type: "blob" }); saveAs(content, converted_images_${Date.now()}.zip); setProcessing(false); }
+
+return ( <div className="p-4 max-w-4xl mx-auto"> <h1 className="text-2xl font-semibold mb-3">Multi Image Converter</h1> <p className="text-sm text-muted-foreground mb-4">Upload multiple images, preview, rename, remove background, and download all converted images as a ZIP.</p>
+
+<div className="flex gap-2 mb-4">
+    <input
+      ref={inputRef}
+      type="file"
+      accept="image/*"
+      multiple
+      onChange={onFileChange}
+      className="block"
+    />
+    <button
+      className="px-4 py-2 rounded bg-blue-600 text-white"
+      onClick={() => inputRef.current && inputRef.current.click()}
+    >
+      Add Images
+    </button>
+    <button
+      className="px-4 py-2 rounded bg-green-600 text-white"
+      onClick={generateAll}
+      disabled={processing || items.length===0}
+    >
+      {processing ? "Processing..." : "Generate & Download ZIP"}
+    </button>
+  </div>
+
+  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+    {items.map((it) => (
+      <div key={it.id} className="p-3 border rounded shadow-sm bg-white">
+        <div className="relative">
+          <img src={it.url} alt={it.name} className="w-full h-40 object-contain bg-gray-100" />
+        </div>
+        <div className="mt-2">
+          <label className="block text-xs text-gray-600">Filename</label>
+          <input
+            value={it.name}
+            onChange={(e) => updateItem(it.id, { name: e.target.value })}
+            className="w-full border rounded px-2 py-1 mt-1"
+          />
+          <div className="flex items-center justify-between mt-2">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={it.removeBg} onChange={(e) => updateItem(it.id, { removeBg: e.target.checked })} />
+              Remove background
+            </label>
+            <div className="flex gap-2">
+              <button className="px-2 py-1 text-sm border rounded" onClick={() => removeItem(it.id)}>Remove</button>
+              <a className="px-2 py-1 text-sm border rounded" href={it.url} download>{/* download original */}Orig</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+
+  {items.length === 0 && (
+    <div className="mt-6 text-center text-sm text-gray-500">No images added yet — click "Add Images" to start.</div>
+  )}
+
+  <div className="mt-6 text-xs text-gray-500">Tip: background removal is a simple color-key heuristic (works best on solid backgrounds). For advanced removal, you can integrate a background-removal API server-side.</div>
+</div>
+
+); }
+
